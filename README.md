@@ -19,6 +19,12 @@ Wykonuj notebooki w kolejności:
 5. `05_silver.ipynb` — czyści pomiary i pogodę.
 6. `06_inz_cech.ipynb` — łączy dane i liczy cechy ciągle przez trzy lata; zapisuje też pokrycie i wycinek dla benchmarku.
 7. `07_partycjonowanie_benchmark.ipynb` — niezależny eksperyment na wycinku 2024.
+8. `08_gold.ipynb` — warstwa Gold: próbka DuckDB i podział czasowy 80/20 (bloki kwartalne z embargo).
+9. `09_model_bazowy.ipynb` — punkty odniesienia i **Iteracja 1** (model bazowy).
+10. `10_model_zmiany.ipynb` — **Iteracja 2** (model ulepszony), ablacja, strojenie i tabela Iteracja 1 vs 2; zapisuje artefakt `iteracja2` dla notebooków 11–13.
+11. `11_test_porownania.ipynb` — testy uzupełniające Iterację 2: horyzont, funkcja straty i wagi, baza z trzech dób.
+12. `12_test_symulacja.ipynb` — symulator prognozy 24 h na Iteracji 2.
+13. `13_ewaluacja_chronologiczna.ipynb` — wszystkie modele jeden pod drugim w ocenie chronologicznej 2025 oraz eksperymenty na Iteracji 2. Wymaga danych ERA5 (sekcja „Ocena chronologiczna i ERA5”).
 
 Sam potok bez profilowania i benchmarku można wykonać z katalogu projektu:
 
@@ -88,5 +94,30 @@ Przygotowane dane są zapamiętywane w `data/benchmark_cache/` (klucz z receptur
 ## Dalsza analiza i model
 
 Czytaj `data/silver/pm25_pogoda_2023_2025.parquet`. Nie przeliczaj lagów po usunięciu braków lub próbkowaniu. W gold wybierz horyzont i cechy, obsługę braków oraz podział czasowy. Dla prognozy 24 h wyklucz lagi 1–3 h i okna kończące się na t−1. Pogoda jest reanalizą, nie prognozą dostępną w chwili predykcji.
+
+### Ocena chronologiczna i ERA5
+
+`notebooks/13_ewaluacja_chronologiczna.ipynb` (logika w `scripts/ocena_chronologiczna.py`) ocenia punkty odniesienia, Iterację 1, Iterację 2 i eksperymenty chronologicznie: cztery początki prognozy (originy) w 2025, trening na próbce Gold z etykietami sprzed `origin − 24 h`, test na wszystkich godzinach kwartału. Test Gold z losowych bloków zostaje jako druga kolumna. Notebook wymaga artefaktu `iteracja2` z notebooka 10 i dodatkowych zmiennych ERA5, pobieranych osobno od podstawowej pogody (ten sam limiter Open-Meteo):
+
+```powershell
+.venv\Scripts\python.exe -m scripts.download_openmeteo era5
+.venv\Scripts\python.exe -m scripts.bronze_openmeteo era5
+```
+
+Pliki trafiają do `data/raw/openmeteo_era5/<rok>/<stacja>.json` i `data/bronze/openmeteo_era5_2023_2025.parquet`. Model jest podany jawnie (`models=era5`), bo `boundary_layer_height` nie istnieje w domyślnym `best_match`; w archiwum Open-Meteo brakuje tej zmiennej dla I półrocza 2024.
+
+### Iteracje i eksperymenty
+
+**Iteracja** to przyjęta wersja modelu, a **eksperyment** to jedna zmiana sprawdzona względem aktualnej iteracji, która może zostać odrzucona. Punkty odniesienia (średnia z treningu, persystencja 24 h) nie są iteracjami. MAE w µg/m³; „chron.” to ocena chronologiczna 2025 z notebooka 13.
+
+| Id | Zmiana | Względem | MAE test Gold | MAE chron. | Decyzja |
+|---|---|---|---|---|---|
+| Iteracja 1 | model bezpośredni, 29 cech Gold | persystencja (6,82 / 7,67) | 4,56 | 5,74 | przyjęta (model bazowy) |
+| Iteracja 2 | model zmiany: cel = stosunek do ostatniej doby, 53 cechy, strojenie | Iteracja 1 | 4,48 | 5,44 | przyjęta (model ulepszony, symulator) |
+| E1 | strata L1 (`absolute_error`) | Iteracja 2 | 4,37 | 5,30 | poprawa MAE −2,6%, RMSE rośnie |
+| E2 | 6 zmiennych ERA5 | Iteracja 2 | 4,37 | 5,34 | poprawa MAE −1,9% |
+| E3 | E1 + E2 | Iteracja 2 | 4,29 | 5,19 | kandydat na Iterację 3 (−4,7%); symulator zostaje na Iteracji 2 |
+
+Wcześniejsza linia modelu bezpośredniego (commit `42a1ace`, zastąpiona w `f91442f`) doszła od 8 cech (MAE Gold 5,89) do 4,40 przez kolejne cechy, strojenie, okna PM2.5, kod stacji i stagnację. Na niej sprawdzono też chronologicznie stratę L1, sąsiednie stacje i ERA5 (MAE 5,60 → 5,13). Sąsiednie stacje weszły do Iteracji 2, a L1 i ERA5 to eksperymenty E1–E2.
 
 Źródła: [GIOŚ — Bank danych pomiarowych](https://powietrze.gios.gov.pl/pjp/archives), [Open-Meteo Historical Weather API](https://open-meteo.com/en/docs/historical-weather-api), licencja pogody CC BY 4.0.

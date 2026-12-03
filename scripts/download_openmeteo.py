@@ -1,4 +1,5 @@
 import json
+import sys
 from collections import deque
 from datetime import datetime, timedelta
 import time
@@ -33,6 +34,20 @@ HOURLY = [
 
 
 ATTEMPTS = 3
+
+# Dodatkowe zmienne dla eksperymentów ERA5 (notebook 13), pobierane osobno i jawnie z ERA5:
+# boundary_layer_height nie istnieje w domyślnym best_match przed 2025.
+# Ta sama liczba zmiennych co HOURLY, więc waga zapytania (WEIGHT_PER_YEAR) się zgadza.
+ERA5_HOURLY = [
+    "boundary_layer_height",
+    "dew_point_2m",
+    "cloud_cover",
+    "shortwave_radiation",
+    "pressure_msl",
+    "wind_speed_100m",
+]
+ERA5_MODEL = "era5"
+ERA5_DATASET = "openmeteo_era5"
 
 WEIGHT_PER_YEAR = len(HOURLY) / 10 * 366 / 14
 
@@ -152,18 +167,19 @@ def station_coordinates(codes):
 
 
 
-def build_url(latitude, longitude, year):
+def build_url(latitude, longitude, year, hourly=HOURLY, model=None):
     return (
         "https://archive-api.open-meteo.com/v1/archive"
         f"?latitude={latitude}&longitude={longitude}"
         f"&start_date={year}-01-01&end_date={year}-12-31"
-        f"&hourly={','.join(HOURLY)}"
-        "&timezone=GMT"
+        f"&hourly={','.join(hourly)}"
+        + (f"&models={model}" if model else "")
+        + "&timezone=GMT"
     )
 
 
 
-def weather_error(path, year):
+def weather_error(path, year, variables=HOURLY):
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
@@ -177,18 +193,18 @@ def weather_error(path, year):
         return "brak sekcji 'hourly'"
 
 
-    missing = [name for name in ["time", *HOURLY] if name not in hourly]
+    missing = [name for name in ["time", *variables] if name not in hourly]
 
 
     if missing:
         return f"brak zmiennych w 'hourly': {missing}"
 
 
-    if any(not isinstance(hourly[name], list) for name in ["time", *HOURLY]):
+    if any(not isinstance(hourly[name], list) for name in ["time", *variables]):
         return "zmienne hourly muszą być listami"
 
 
-    lengths = {len(hourly[name]) for name in ["time", *HOURLY]}
+    lengths = {len(hourly[name]) for name in ["time", *variables]}
 
 
     if len(lengths) != 1 or 0 in lengths:
@@ -219,7 +235,7 @@ def download_weather_file(session, source, limiter):
 
 
 
-def import_weather(session, source, limiter):
+def import_weather(session, source, limiter, hourly=HOURLY):
     target = RAW_DIR / source["dataset"] / source["filename"]
     metadata_path = target.with_name(target.name + ".metadata.json")
 
@@ -242,7 +258,7 @@ def import_weather(session, source, limiter):
         else:
             metadata = download_weather_file(session, source, limiter)
 
-        error = weather_error(target, source["year"])
+        error = weather_error(target, source["year"], hourly)
 
 
         if error is None:
@@ -266,7 +282,7 @@ def import_weather(session, source, limiter):
 
 
 
-def main():
+def main(dataset="openmeteo", hourly=HOURLY, model=None):
     codes = sorted(set().union(*(pm25_station_codes(year) for year in YEARS)))
     coordinates = station_coordinates(codes)
     limiter = WeightLimiter()
@@ -278,13 +294,13 @@ def main():
             for year in YEARS:
                 for row in coordinates.iter_rows(named=True):
                     source = {
-                        "dataset": f"openmeteo/{year}",
+                        "dataset": f"{dataset}/{year}",
                         "year": year,
                         "provider": "Open-Meteo",
-                        "url": build_url(row["szerokosc"], row["dlugosc"], year),
+                        "url": build_url(row["szerokosc"], row["dlugosc"], year, hourly, model),
                         "filename": f"{row['kod_stacji']}.json",
                     }
-                    results.append(import_weather(session, source, limiter))
+                    results.append(import_weather(session, source, limiter, hourly))
     except RateLimited as exc:
         download_raw.logger.warning(
             "%s. Gotowe pliki: %d z %d.",
@@ -302,5 +318,10 @@ def main():
 
 
 
+def main_era5():
+    return main(ERA5_DATASET, ERA5_HOURLY, ERA5_MODEL)
+
+
+
 if __name__ == "__main__":
-    main()
+    main_era5() if "era5" in sys.argv[1:] else main()
