@@ -75,6 +75,8 @@ PM25_BIN_ORDER = ["<15", "15-35", "35-75", ">75"]
 CHANGE_ORDER = ["spadek >30%", "spadek 10-30%", "bez zmiany (±10%)", "wzrost 10-30%", "wzrost >30%"]
 FORBIDDEN = set(gold.EXCLUDED_COLUMNS) | {delta.RATIO}
 STATION_KEY = delta.STATION
+HORIZON_BASE = "pm25_b1"  # średnia ostatniego znanego bloku h godzin (horizon_models)
+BASES = (*delta.BASES, HORIZON_BASE)
 
 
 @dataclass
@@ -377,8 +379,8 @@ def fit_staged(task, params=None, stages=None, seed=DEFAULT_SEED):
 def _task(train, features, kind, weight_power, stages, seed, base=delta.BASE, balance=0.0):
     stages = resolve_stages(stages)
     features = check_features(features, train.columns)
-    if base not in delta.BASES:
-        raise ValueError(f"base musi należeć do {delta.BASES}")
+    if base not in BASES:
+        raise ValueError(f"base musi należeć do {BASES}")
     fit, val, purged = validation_split(train, stages, seed)
 
     def pack(frame):
@@ -414,7 +416,8 @@ def train_ratio_model(train, features, weight_power=2.0, params=None, seed=DEFAU
                       base=delta.BASE, balance=0.0):
     """Model stosunku PM2.5(t)/baza uczony z wagą baza^p (p = 2 daje błąd kwadratowy w ug/m3).
 
-    base: delta.BASE (ostatnia doba d1) albo delta.BASE_3D (średnia z trzech dób).
+    base: delta.BASE (ostatnia doba d1), delta.BASE_3D (średnia z trzech dób)
+    albo HORIZON_BASE (ostatni znany blok h godzin, modele z horizon_models).
     balance: 0 bez zmian, 1 każdy przedział PM2.5 celu waży w uczeniu łącznie tyle samo. Przy balance > 0
     kalibracja jest wyłączona: izotoniczna kalibracja na walidacji o naturalnym rozkładzie cofnęłaby wyrównanie.
     """

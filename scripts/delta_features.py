@@ -120,12 +120,13 @@ def neighbor_index(frame, count=NEIGHBORS):
     return names, np.argsort(distance, axis=1)[:, :chosen]
 
 
-def add_neighbor_features(frame):
-    """Średnia d1 najbliższych stacji w tej samej godzinie t oraz jej stosunek do d1 własnej stacji."""
+def add_neighbor_features(frame, column=BASE):
+    """Średnia kolumny `column` (domyślnie d1) najbliższych stacji w tej samej godzinie t: kolumna sasiedzi_<column>."""
+    output = f"sasiedzi_{column}"
     names, order = neighbor_index(frame)
     if order.shape[1] == 0:
-        return frame.with_columns(pl.lit(None, dtype=pl.Float64).alias("sasiedzi_pm25_d1"))
-    wide = frame.select(TIME, STATION, BASE).pivot(on=STATION, index=TIME, values=BASE).sort(TIME)
+        return frame.with_columns(pl.lit(None, dtype=pl.Float64).alias(output))
+    wide = frame.select(TIME, STATION, column).pivot(on=STATION, index=TIME, values=column).sort(TIME)
     times = wide[TIME]
     matrix = wide.select(names).to_numpy().astype(float)
     means = np.full(matrix.shape, np.nan)
@@ -138,8 +139,8 @@ def add_neighbor_features(frame):
         pl.DataFrame({
             TIME: times,
             STATION: [name] * len(times),
-            "sasiedzi_pm25_d1": np.ascontiguousarray(means[:, i]),
-        }).with_columns(pl.col(STATION).cast(station_dtype), pl.col("sasiedzi_pm25_d1").fill_nan(None))
+            output: np.ascontiguousarray(means[:, i]),
+        }).with_columns(pl.col(STATION).cast(station_dtype), pl.col(output).fill_nan(None))
         for i, name in enumerate(names)
     ]
     return frame.join(pl.concat(parts), on=[TIME, STATION], how="left", validate="1:1")
@@ -162,6 +163,16 @@ def season_expressions():
     ]
 
 
+def stagnation_expressions():
+    """Godziny ciszy, średni wiatr i minimum temperatury w oknach pogody kończących się na t."""
+    return [
+        (pl.col("wind_speed_10m") <= CALM_KMH).cast(pl.Int16)
+        .rolling_sum(DAY, min_samples=DAY).over(STATION).alias("godziny_ciszy_24h"),
+        pl.col("wind_speed_10m").rolling_mean(12, min_samples=12).over(STATION).alias("wiatr_sr_12h"),
+        pl.col("temperature_2m").rolling_min(DAY, min_samples=DAY).over(STATION).alias("temp_min_24h"),
+    ]
+
+
 def add_features(base):
     """Dodaje cechy historii (okna kończą się na t-24), sąsiadów, pory roku, zmian pogody, stagnacji i cel (stosunek)."""
     base = base.sort(STATION, TIME)
@@ -181,10 +192,7 @@ def add_features(base):
         _past_mean("wind_speed_10m", 3 * DAY).alias("_wiatr_3d"),
         _past_mean("relative_humidity_2m", DAY).alias("_wilg_d1"),
         _past_mean("surface_pressure", DAY).alias("_cisnienie_d1"),
-        (pl.col("wind_speed_10m") <= CALM_KMH).cast(pl.Int16)
-        .rolling_sum(DAY, min_samples=DAY).over(STATION).alias("godziny_ciszy_24h"),
-        pl.col("wind_speed_10m").rolling_mean(12, min_samples=12).over(STATION).alias("wiatr_sr_12h"),
-        pl.col("temperature_2m").rolling_min(DAY, min_samples=DAY).over(STATION).alias("temp_min_24h"),
+        *stagnation_expressions(),
     )
     staged = add_neighbor_features(staged)
     solid = pl.col("pm25_d1") >= MIN_BASE

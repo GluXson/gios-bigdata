@@ -3,11 +3,18 @@ import unittest
 from pathlib import Path
 
 import numpy as np
+import polars as pl
 
 from scripts import cache
 
 
 class CacheTests(unittest.TestCase):
+    def test_fingerprint_follows_data(self):
+        frame = pl.DataFrame({"a": [1.0, 2.0, None], "b": ["x", "y", "z"]})
+        self.assertEqual(cache.fingerprint(frame), cache.fingerprint(frame.clone()))
+        self.assertNotEqual(cache.fingerprint(frame), cache.fingerprint(frame.with_columns(pl.col("a").fill_null(0.0))))
+        self.assertNotEqual(cache.fingerprint(frame), cache.fingerprint(frame.reverse()))
+
     def test_second_call_loads_from_disk_without_running_builder(self):
         calls = []
 

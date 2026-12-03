@@ -23,6 +23,14 @@ except ImportError:
 CACHE_DIR = ROOT / "reports" / "cache"
 
 
+def fingerprint(frame):
+    """Skrót wszystkich wierszy ramki polars do klucza cache: zmiana dowolnej wartości lub kolejności daje inny skrót.
+
+    Skrót jest stabilny w obrębie jednej wersji polars; po aktualizacji polars wynik zostanie po prostu nauczony od nowa.
+    """
+    return hashlib.sha256(frame.hash_rows().to_numpy().tobytes()).hexdigest()
+
+
 def cache_key(parts):
     text = json.dumps(parts, sort_keys=True, ensure_ascii=False, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
