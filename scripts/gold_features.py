@@ -349,23 +349,6 @@ def load_gold(gold_dir=GOLD_DIR, return_frames=False):
     return X_train, X_test, y_train, y_test
 
 
-def extract_feature_matrix(
-    source=DEFAULT_SOURCE,
-    sample_size=SAMPLE_SIZE,
-    blocks=BLOCKS_PER_QUARTER,
-    embargo_hours=EMBARGO_HOURS,
-    seed=DEFAULT_SEED,
-):
-    """Buduje próbkowaną macierz cech i zwraca (X_train, X_test, y_train, y_test)."""
-    sample = sample_gold(source=source, sample_size=sample_size, seed=seed)
-    train_df, test_df, _ = split_quarterly_blocks(
-        sample, blocks=blocks, embargo_hours=embargo_hours, seed=seed
-    )
-    X_train, y_train = to_xy(train_df)
-    X_test, y_test = to_xy(test_df)
-    return X_train, X_test, y_train, y_test
-
-
 def main():
     _, _, metadata = build_gold()
     train_df, test_df, _ = load_gold(return_frames=True)

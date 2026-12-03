@@ -104,11 +104,6 @@ def _past_mean(column, window, shift=HORIZON):
     return pl.col(column).shift(shift).rolling_mean(window, min_samples=window // 2).over(STATION)
 
 
-def heating_mask(frame):
-    """Maska wierszy z godziną docelową t w sezonie grzewczym (październik-kwiecień)."""
-    return frame[TIME].dt.month().is_in(list(HEATING_MONTHS)).to_numpy()
-
-
 def neighbor_index(frame, count=NEIGHBORS):
     """Dla każdej stacji (kolejność alfabetyczna) indeksy najbliższych stacji wg współrzędnych siatki."""
     coords = frame.group_by(STATION).agg(

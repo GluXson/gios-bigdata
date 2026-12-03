@@ -12,7 +12,6 @@ from datetime import datetime, timedelta
 from functools import lru_cache
 from time import perf_counter
 
-import numpy as np
 import polars as pl
 
 try:
@@ -105,17 +104,17 @@ def scenario_features(station, when, overrides=None, hours=24, source=delta.SOUR
 def _predict(model, row):
     kind = getattr(model, "kind_", None)
     if kind not in ("ratio", "level"):
-        raise ValueError("Model musi pochodzić z train_ratio_model, train_level_model albo train_quantile_model")
+        raise ValueError("Model musi pochodzić z train_ratio_model albo train_level_model")
     features = list(model.feature_names_in_)
     if kind == "ratio":
         return float(modeling.predict_level(model, row, features)[0])
     return float(modeling.predict_direct(model, row, features)[0])
 
 
-def simulate(station, when, models, overrides=None, hours=24, threshold=35.0, source=delta.SOURCE):
+def simulate(station, when, models, overrides=None, hours=24, source=delta.SOURCE):
     """Prognoza PM2.5 na godzinę t dla każdego modelu ze słownika {nazwa: model}.
 
-    Zwraca tabelę: prognoza, zmiana względem średniej z ostatniej znanej doby, alarm (prognoza >= threshold)
+    Zwraca tabelę: prognoza, zmiana względem średniej z ostatniej znanej doby
     i wartość rzeczywista, jeśli jest znana, a pogoda nie była zmieniana.
     """
     started = perf_counter()
@@ -133,7 +132,6 @@ def simulate(station, when, models, overrides=None, hours=24, threshold=35.0, so
             "srednia_ostatniej_doby": None if d1 is None else round(d1, 1),
             "prognoza": round(prediction, 1),
             "zmiana_proc": None if not d1 else round(100.0 * (prediction / d1 - 1.0), 1),
-            "alarm": prediction >= threshold,
             "rzeczywiste": None if actual is None else round(actual, 1),
         })
     elapsed = round(1000.0 * (perf_counter() - started), 1)

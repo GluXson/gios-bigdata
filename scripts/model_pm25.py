@@ -1,33 +1,25 @@
-"""Model PM2.5, horyzont 24 h: wieloetapowe uczenie, pora roku, selekcja cech, kalibracja i model alarmowy.
+"""Model PM2.5, horyzont 24 h: uczenie z early stoppingiem na walidacji blokowej, dotrenowanie i kalibracja.
 
-Model może przewidywać stosunek PM2.5(t) do średniej z ostatniej znanej doby d1 (poziom = d1 * stosunek)
+Model przewiduje stosunek PM2.5(t) do średniej z ostatniej znanej doby d1 (poziom = d1 * stosunek)
 albo wprost poziom. Każdy model przechodzi ten sam proces na zbiorze treningowym:
 
-1. cykle: model rośnie o kolejne porcje drzew (warm start), po każdej porcji jest oceniany na walidacji;
-   uczenie kończy się, gdy kolejne cykle nie poprawiają kryterium o min_gain (cierpliwość patience);
+1. cykle: model rośnie o kolejne porcje drzew, dopóki poprawia RMSE walidacji o min_gain;
 2. weryfikacja: dla najlepszego modelu liczymy niedoszacowanie w przedziałach stężeń;
 3. dotrenowanie: przedziały z niedoszacowaniem dostają większe wagi, a model rośnie o kolejne drzewa
-   z mniejszym learning_rate; zmiana jest przyjmowana tylko, gdy poprawia kryterium walidacji;
+   z mniejszym learning_rate; zmiana jest przyjmowana tylko, gdy poprawia RMSE walidacji;
 4. kalibracja: regresja izotoniczna poziomu przewidzianego na rzeczywisty, przyjmowana tylko wtedy, gdy
-   poprawia RMSE w walidacji krzyżowej po blokach czasowych;
-5. opcjonalny refit na pełnym treningu bez zmiany liczby drzew (wyłącza kalibrację).
+   poprawia RMSE w walidacji krzyżowej po blokach czasowych.
 
-Pora roku wchodzi na trzy sposoby: jako cechy (miesiąc, dzień roku, sezon grzewczy, pora roku),
-jako walidacja warstwowana po kwartałach (każdy sezon jest w walidacji) oraz jako opcjonalny osobny
-model dla sezonu grzewczego i poza nim. Cechy sezonowe są chronione przed selekcją cech.
-
-Walidacja to bloki czasowe wycięte z treningu z embargo po każdym bloku, więc zbiór testowy
-nie bierze udziału w żadnej decyzji.
+Walidacja to bloki czasowe wycięte z treningu (warstwowo po kwartałach) z embargo po każdym bloku,
+więc zbiór testowy nie bierze udziału w żadnej decyzji.
 """
 import copy
 import time
-import warnings
 from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
 from sklearn.ensemble import HistGradientBoostingRegressor
-from sklearn.inspection import permutation_importance
 from sklearn.isotonic import IsotonicRegression
 from sklearn.metrics import mean_absolute_error, r2_score, root_mean_squared_error
 
@@ -52,8 +44,6 @@ STAGES = {
     "max_cycles": 10,
     "patience": 2,
     "min_gain": 0.001,
-    "criterion": "RMSE_val",
-    "quantile": None,
     "refine_rounds": 3,
     "refine_trees": 100,
     "refine_lr_factor": 0.5,
@@ -65,14 +55,11 @@ STAGES = {
     "val_share": 0.15,
     "val_block_hours": 14 * 24,
     "embargo_hours": delta.MAX_PM25_WINDOW,
-    "refit_full": False,
 }
 QUICK_STAGES = {
     **STAGES, "learning_rate": 0.08, "trees_per_cycle": 100, "max_cycles": 5,
     "refine_rounds": 1, "refine_trees": 60,
 }
-FINAL_STAGES = dict(STAGES)
-REFIT_STAGES = {**STAGES, "refit_full": True, "calibrate": False}
 TUNE_STAGES = {**QUICK_STAGES, "max_cycles": 10, "refine_rounds": 0, "calibrate": False}
 TUNED = ("max_leaf_nodes", "min_samples_leaf", "l2_regularization")
 PARAM_GRID = [
@@ -88,13 +75,11 @@ PM25_BIN_ORDER = ["<15", "15-35", "35-75", ">75"]
 CHANGE_ORDER = ["spadek >30%", "spadek 10-30%", "bez zmiany (±10%)", "wzrost 10-30%", "wzrost >30%"]
 FORBIDDEN = set(gold.EXCLUDED_COLUMNS) | {delta.RATIO}
 STATION_KEY = delta.STATION
-CRITERIA = ("RMSE_val", "pinball_val")
-PROTECTED = (delta.BASE, *delta.SEASON, "miesiac", "miesiac_sin", "miesiac_cos", "stopniodni_grzania")
 
 
 @dataclass
 class Task:
-    """Dane jednego uczenia: część treningowa, walidacyjna i opcjonalnie pełny zbiór do refitu."""
+    """Dane jednego uczenia: część treningowa i walidacyjna."""
     x_fit: object
     y_fit: np.ndarray
     level_fit: np.ndarray
@@ -103,10 +88,6 @@ class Task:
     level_val: np.ndarray
     scale_val: np.ndarray
     fold_val: np.ndarray = None
-    x_all: object = None
-    y_all: np.ndarray = None
-    level_all: np.ndarray = None
-    weights_all: object = None
 
 
 def resolve_stages(stages=None):
@@ -119,10 +100,6 @@ def resolve_stages(stages=None):
             raise ValueError(f"{name} musi być >= 1")
     if not 0.0 < merged["val_share"] < 1.0:
         raise ValueError("val_share musi leżeć w przedziale (0, 1)")
-    if merged["criterion"] not in CRITERIA:
-        raise ValueError(f"criterion musi należeć do {CRITERIA}")
-    if merged["criterion"] == "pinball_val" and not merged["quantile"]:
-        raise ValueError("criterion pinball_val wymaga ustawionego quantile")
     return merged
 
 
@@ -258,7 +235,7 @@ def _round(value):
     return None if value is None else round(float(value), 4)
 
 
-def _scores(level_true, level_pred, quantile=None):
+def _scores(level_true, level_pred):
     error = level_pred - level_true
     high = level_true >= BIN_EDGES[1]
     scores = {
@@ -266,11 +243,7 @@ def _scores(level_true, level_pred, quantile=None):
         "RMSE_val": float(np.sqrt(np.mean(error ** 2))),
         "R2_val": float(r2_score(level_true, level_pred)),
         "bias_35plus": float(error[high].mean()) if high.any() else None,
-        "pinball_val": None,
     }
-    if quantile:
-        miss = level_true - level_pred
-        scores["pinball_val"] = float(np.mean(np.maximum(quantile * miss, (quantile - 1.0) * miss)))
     return scores
 
 
@@ -311,10 +284,9 @@ def _fit_calibrator(task, pred, stages):
 
 
 def fit_staged(task, params=None, stages=None, seed=DEFAULT_SEED):
-    """Uczy model w etapach (cykle, weryfikacja, dotrenowanie, kalibracja, refit); zwraca model z historią."""
+    """Uczy model w etapach (cykle, weryfikacja, dotrenowanie, kalibracja); zwraca model z historią."""
     stages = resolve_stages(stages)
-    key = stages["criterion"]
-    quantile = stages["quantile"]
+    key = "RMSE_val"
     params = {**PARAMS, **(params or {})}
     params.pop("max_iter", None)
     if stages["learning_rate"] is not None:
@@ -331,13 +303,12 @@ def fit_staged(task, params=None, stages=None, seed=DEFAULT_SEED):
             "learning_rate": round(float(model.learning_rate), 5),
             "MAE_val": _round(scores.get("MAE_val")), "RMSE_val": _round(scores.get("RMSE_val")),
             "R2_val": _round(scores.get("R2_val")), "bias_35plus": _round(scores.get("bias_35plus")),
-            "pinball_val": _round(scores.get("pinball_val")),
             "decyzja": decision, "czas_s": round(time.perf_counter() - started, 1),
         })
 
     def evaluate(model):
         pred = np.clip(model.predict(task.x_val), 0.0, None) * task.scale_val
-        return _scores(task.level_val, pred, quantile), pred
+        return _scores(task.level_val, pred), pred
 
     def new_model(max_iter, learning_rate):
         return HistGradientBoostingRegressor(
@@ -345,38 +316,29 @@ def fit_staged(task, params=None, stages=None, seed=DEFAULT_SEED):
         )
 
     y_val = task.level_val / task.scale_val
-    w_val = task.scale_val ** (1.0 if quantile else 2.0)
+    w_val = task.scale_val ** 2.0
     w_val = w_val / w_val.mean()
     w_fit = np.ones(len(task.y_fit)) if task.weights_fit is None else task.weights_fit
-    if quantile:
-        miss = y_val - float(np.quantile(task.y_fit, quantile))
-        base_loss = float(np.average(np.maximum(quantile * miss, (quantile - 1.0) * miss), weights=w_val))
-    else:
-        base_loss = 0.5 * float(np.average((y_val - np.average(task.y_fit, weights=w_fit)) ** 2, weights=w_val))
+    base_loss = 0.5 * float(np.average((y_val - np.average(task.y_fit, weights=w_fit)) ** 2, weights=w_val))
     model = new_model(step * stages["max_cycles"], rate)
     model.set_params(early_stopping=True, scoring="loss", n_iter_no_change=step,
                      tol=stages["min_gain"] * base_loss)
     model.fit(task.x_fit, task.y_fit, sample_weight=task.weights_fit,
               X_val=task.x_val, y_val=y_val, sample_weight_val=w_val)
     model.set_params(early_stopping=False)
-    curve = -np.asarray(model.validation_score_) * float((task.scale_val ** (1.0 if quantile else 2.0)).mean())
-    curve = curve if quantile else np.sqrt(2.0 * curve)
+    curve = np.sqrt(-2.0 * np.asarray(model.validation_score_) * float((task.scale_val ** 2.0).mean()))
     best_iter = int(np.argmin(curve))
     best_scores, best_pred = evaluate(model)
     for number, trees in enumerate(sorted({*range(step, int(model.n_iter_) + 1, step), int(model.n_iter_)}), 1):
         history.append({
             "etap": "cykl", "krok": number, "drzewa": trees, "learning_rate": round(float(rate), 5),
-            "MAE_val": None, "RMSE_val": None if quantile else _round(curve[trees]), "R2_val": None,
-            "bias_35plus": None, "pinball_val": _round(curve[trees]) if quantile else None,
+            "MAE_val": None, "RMSE_val": _round(curve[trees]), "R2_val": None, "bias_35plus": None,
             "decyzja": "poprawa" if trees <= best_iter or trees == step else "bez poprawy",
             "czas_s": round(time.perf_counter() - started, 1),
         })
-    base_trees = int(model.n_iter_)
 
-    multipliers = np.ones(len(BIN_EDGES) + 1)
     fit_weights = task.weights_fit
     fit_bins = bin_index(task.level_fit)
-    accepted = 0
     for number in range(1, stages["refine_rounds"] + 1):
         short = _shortfalls(task.level_val, best_pred, stages)
         record("weryfikacja", number, model, best_scores,
@@ -394,40 +356,21 @@ def fit_staged(task, params=None, stages=None, seed=DEFAULT_SEED):
         scores, pred = evaluate(trial)
         if scores[key] < best_scores[key]:
             model, best_scores, best_pred, fit_weights = trial, scores, pred, trial_weights
-            multipliers = multipliers * boost
-            accepted += 1
             record("dotrenowanie", number, trial, scores, "przyjęto")
         else:
             record("dotrenowanie", number, trial, scores, "odrzucono, zostaje poprzedni model")
             break
 
     calibrator = None
-    if stages["calibrate"] and not stages["refit_full"] and not quantile:
+    if stages["calibrate"]:
         calibrator, decision, calibrated = _fit_calibrator(task, best_pred, stages)
         if calibrator is not None:
             best_scores = calibrated
         record("kalibracja", 1, model, best_scores, decision)
 
-    validation_pred = best_pred
-    if stages["refit_full"] and task.x_all is not None:
-        total_trees = int(model.n_iter_)
-        final = new_model(base_trees, rate)
-        final.fit(task.x_all, task.y_all, sample_weight=task.weights_all)
-        if accepted:
-            all_weights = (np.ones(len(task.y_all)) if task.weights_all is None else task.weights_all)
-            all_weights = all_weights * multipliers[bin_index(task.level_all)]
-            final.set_params(learning_rate=rate * stages["refine_lr_factor"], max_iter=total_trees)
-            final.fit(task.x_all, task.y_all, sample_weight=all_weights / all_weights.mean())
-        model = final
-        validation_pred = None
-        record("refit", 1, model, None, "ponowne uczenie na pełnym treningu z tą samą liczbą drzew")
-
     model.history_ = pl.DataFrame(history, infer_schema_length=None)
     model.validation_rmse_ = best_scores["RMSE_val"]
-    model.validation_score_ = best_scores[key]
     model.calibrator_ = calibrator
-    model.val_level_true_ = task.level_val
-    model.val_level_pred_ = validation_pred
     return model
 
 
@@ -453,18 +396,14 @@ def _task(train, features, kind, weight_power, stages, seed, base=delta.BASE, ba
     fold = np.searchsorted(np.unique(block), block) % 2
     task = Task(x_fit=x_fit, y_fit=y_fit, level_fit=level_fit, weights_fit=w_fit,
                 x_val=x_val, level_val=level_val, scale_val=scale_val, fold_val=fold)
-    if stages["refit_full"]:
-        task.x_all, task.y_all, task.level_all, _, task.weights_all = pack(train)
-        task.weights_all = _combine(task.weights_all, balance_weights(task.level_all, balance))
-    return task, stages, {"fit": fit.height, "val": val.height, "embargo": purged}
+    return task, stages
 
 
 def _train(train, features, kind, weight_power, params, stages, seed, base=delta.BASE, balance=0.0):
     if balance:
         stages = {**(stages or {}), "calibrate": False}
-    task, stages, rows = _task(train, features, kind, weight_power, stages, seed, base, balance)
+    task, stages = _task(train, features, kind, weight_power, stages, seed, base, balance)
     model = fit_staged(task, params, stages, seed)
-    model.split_rows_ = rows
     model.base_ = base
     model.balance_ = balance
     model.kind_ = kind
@@ -485,16 +424,6 @@ def train_ratio_model(train, features, weight_power=2.0, params=None, seed=DEFAU
 def train_level_model(train, features, params=None, seed=DEFAULT_SEED, stages=None, balance=0.0):
     """Model bezpośrednio na poziomie PM2.5, ten sam proces uczenia co model stosunku."""
     return _train(train, features, "level", 0.0, params, stages, seed, balance=balance)
-
-
-def train_quantile_model(train, features, quantile=0.8, weight_power=1.0, params=None, seed=DEFAULT_SEED, stages=None,
-                         base=delta.BASE):
-    """Model kwantylowy poziomu PM2.5 (stosunek z wagą d1 daje dokładnie stratę pinball w ug/m3)."""
-    if not 0.0 < quantile < 1.0:
-        raise ValueError("quantile musi leżeć w przedziale (0, 1)")
-    stages = {**(stages or {}), "criterion": "pinball_val", "quantile": quantile, "refine_rounds": 0, "calibrate": False}
-    params = {**(params or {}), "loss": "quantile", "quantile": quantile}
-    return _train(train, features, "ratio", weight_power, params, stages, seed, base)
 
 
 def _calibrated(model, level):
@@ -551,55 +480,6 @@ def predict_direct(model, frame, features):
     return _calibrated(model, np.clip(model.predict(frame.select(list(features))), 0.0, None))
 
 
-def train_seasonal_models(train, features, kind="level", weight_power=1.0, params=None, seed=DEFAULT_SEED, stages=None):
-    """Osobny model dla sezonu grzewczego (październik-kwiecień) i dla pozostałych miesięcy."""
-    mask = delta.heating_mask(train)
-    models = {}
-    for flag in (True, False):
-        part = train.filter(pl.Series(mask == flag))
-        models[flag] = _train(part, features, kind, weight_power if kind == "ratio" else 0.0, params, stages, seed)
-    return models
-
-
-def predict_seasonal(models, frame, features, kind="level"):
-    mask = delta.heating_mask(frame)
-    result = np.zeros(frame.height)
-    for flag, model in models.items():
-        selected = mask == flag
-        if selected.any():
-            part = frame.filter(pl.Series(selected))
-            predict = predict_level if kind == "ratio" else predict_direct
-            result[selected] = predict(model, part, features)
-    return result
-
-
-def training_summary(model):
-    history = model.history_
-    accepted = history.filter((pl.col("etap") == "dotrenowanie") & (pl.col("decyzja") == "przyjęto")).height
-    return {
-        "drzewa": int(model.n_iter_),
-        "cykle": history.filter(pl.col("etap") == "cykl").height,
-        "dotrenowania": accepted,
-        "kalibracja": getattr(model, "calibrator_", None) is not None,
-        "RMSE_val": round(float(model.validation_rmse_), 3),
-    }
-
-
-def alert_threshold(level_true, score, level=35.0, target_recall=0.8):
-    """Próg prognozy, przy którym alarm wykrywa zadany odsetek epizodów (rzeczywiste PM2.5 > level)."""
-    positive = np.asarray(level_true, dtype=float) > level
-    if positive.sum() < 10:
-        raise ValueError("Za mało epizodów w walidacji, by dobrać próg alarmu")
-    return float(np.quantile(np.asarray(score, dtype=float)[positive], 1.0 - target_recall))
-
-
-def alert_policy(model, level=35.0, target_recall=0.8):
-    """Próg alarmu dobrany na walidacji modelu (nie na teście)."""
-    if model.val_level_pred_ is None:
-        raise ValueError("Model po refitcie nie ma prognoz walidacyjnych; użyj trybu bez refitu")
-    return alert_threshold(model.val_level_true_, _calibrated(model, model.val_level_pred_), level, target_recall)
-
-
 def alarm_metrics(level_true, score, threshold, level=35.0):
     actual = np.asarray(level_true, dtype=float) > level
     alarm = np.asarray(score, dtype=float) >= threshold
@@ -610,70 +490,6 @@ def alarm_metrics(level_true, score, threshold, level=35.0):
         "recall_proc": round(100.0 * hits / max(int(actual.sum()), 1), 1),
         "precyzja_proc": round(100.0 * hits / max(int(alarm.sum()), 1), 1),
     }
-
-
-def quantile_coverage(level_true, level_pred):
-    return round(float((np.asarray(level_true, dtype=float) <= np.asarray(level_pred, dtype=float)).mean() * 100), 1)
-
-
-def weak_features(names, means, stds, protect=(), min_share=0.001, noise_factor=2.0):
-    """Cechy, których ważność jest poniżej progu względnego lub nieodróżnialna od szumu permutacji."""
-    top = max(means)
-    return [
-        name for name, mean, std in zip(names, means, stds)
-        if name not in protect and mean < max(min_share * top, noise_factor * std)
-    ]
-
-
-def validation_importance(model, val, features, kind, sample=20000, repeats=3, seed=DEFAULT_SEED):
-    """Ważność permutacyjna na próbce walidacyjnej, liczona jako wzrost MSE poziomu w ug/m3."""
-    part = val.sample(n=min(sample, val.height), seed=seed)
-    if kind == "ratio":
-        target, sample_weight = part[delta.RATIO].to_numpy(), weights(part[delta.BASE].to_numpy(), 2.0)
-    else:
-        target, sample_weight = part[gold.TARGET].to_numpy(), None
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        result = permutation_importance(
-            model, part.select(list(features)), target, scoring="neg_mean_squared_error",
-            sample_weight=sample_weight, n_repeats=repeats, random_state=seed, n_jobs=1,
-        )
-    return pl.DataFrame({
-        "cecha": list(features), "waznosc": result.importances_mean, "std": result.importances_std,
-    }).sort("waznosc", descending=True)
-
-
-def select_features(train, features, kind="ratio", weight_power=1.0, params=None, stages=None,
-                    seed=DEFAULT_SEED, protect=PROTECTED, rounds=3, tolerance=0.002,
-                    min_share=0.001, noise_factor=2.0):
-    """Iteracyjnie usuwa cechy bez wpływu na wynik; usunięcie zostaje, gdy RMSE walidacji rośnie o mniej niż tolerance.
-
-    Cechy z listy protect (poziom bazowy, miesiąc, dzień roku, sezon grzewczy, pora roku) nie są usuwane.
-    """
-    prune = {**QUICK_STAGES, **(stages or {}), "refit_full": False, "calibrate": False, "refine_rounds": 0}
-    _, val, _ = validation_split(train, prune, seed)
-    current = list(features)
-    model = _train(train, current, kind, weight_power, params, prune, seed)
-    best_rmse = model.validation_rmse_
-    start_rmse, report = best_rmse, []
-    for number in range(1, rounds + 1):
-        table = validation_importance(model, val, current, kind, seed=seed)
-        weak = weak_features(table["cecha"].to_list(), table["waznosc"].to_list(), table["std"].to_list(),
-                             protect, min_share, noise_factor)
-        if not weak or len(weak) >= len(current):
-            break
-        candidate = [f for f in current if f not in weak]
-        trial = _train(train, candidate, kind, weight_power, params, prune, seed)
-        kept = trial.validation_rmse_ <= best_rmse * (1.0 + tolerance)
-        decision = "usunięto" if kept else "usunięcie odrzucone (RMSE walidacji rośnie)"
-        for row in table.filter(pl.col("cecha").is_in(weak)).iter_rows(named=True):
-            report.append({"runda": number, **row, "RMSE_val_po": round(trial.validation_rmse_, 4), "decyzja": decision})
-        if not kept:
-            break
-        current, model, best_rmse = candidate, trial, min(best_rmse, trial.validation_rmse_)
-    summary = {"cechy_przed": len(features), "cechy_po": len(current),
-               "RMSE_val_przed": round(start_rmse, 4), "RMSE_val_po": round(best_rmse, 4)}
-    return current, pl.DataFrame(report, infer_schema_length=None), summary
 
 
 def _summary(diag, by):

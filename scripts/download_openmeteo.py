@@ -3,7 +3,6 @@ from collections import deque
 from datetime import datetime, timedelta
 import time
 import zipfile
-from pathlib import Path
 from urllib.parse import urlsplit, parse_qsl
 
 

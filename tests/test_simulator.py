@@ -117,12 +117,6 @@ class SimulatorTests(unittest.TestCase):
         self.assertIsNone(table["rzeczywiste"][0])
         self.assertIn("temperature_2m=-10", table["scenariusz"][0])
 
-    def test_alarm_follows_threshold(self):
-        table = simulator.simulate("S1", self.when, {"zmiana": self.ratio}, threshold=0.0, source=self.source)
-        self.assertTrue(table["alarm"][0])
-        table = simulator.simulate("S1", self.when, {"zmiana": self.ratio}, threshold=1e9, source=self.source)
-        self.assertFalse(table["alarm"][0])
-
     def test_accepts_iso_text(self):
         table = simulator.simulate("S1", self.when.isoformat(sep=" "), {"zmiana": self.ratio}, source=self.source)
         self.assertEqual(table["godzina_utc"][0], self.when)

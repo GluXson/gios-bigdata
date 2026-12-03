@@ -12,7 +12,7 @@ START = datetime(2024, 1, 1)
 TINY = {
     "learning_rate": 0.2, "trees_per_cycle": 5, "max_cycles": 3, "patience": 2,
     "refine_rounds": 1, "refine_trees": 3, "refine_min_shortfall": 0.0,
-    "val_share": 0.25, "val_block_hours": 48, "embargo_hours": 24, "refit_full": True,
+    "val_share": 0.25, "val_block_hours": 48, "embargo_hours": 24, "calibrate": False,
 }
 
 
@@ -95,13 +95,6 @@ class DeltaFeaturesTests(unittest.TestCase):
         self.assertFalse(r["sezon_grzewczy"])
         self.assertEqual(r["pora_roku"], "lato")
 
-    def test_heating_mask_follows_months(self):
-        frame = make_frame(hours=24, stations=("A",), start=datetime(2024, 4, 30, 12))
-        mask = delta.heating_mask(frame)
-        months = frame["data_czas_utc"].dt.month().to_list()
-        self.assertEqual(mask.tolist(), [m in delta.HEATING_MONTHS for m in months])
-        self.assertTrue(mask.any() and not mask.all())
-
     def test_feature_lists_have_no_duplicates(self):
         self.assertEqual(len(delta.FEATURES_ALL), len(set(delta.FEATURES_ALL)))
         self.assertTrue(set(delta.SEASON) <= set(delta.FEATURES_ALL))
@@ -156,17 +149,13 @@ class StagedTrainingTests(unittest.TestCase):
         self.assertIn("cykl", stages)
         self.assertIn("weryfikacja", stages)
         self.assertIn("dotrenowanie", stages)
-        self.assertEqual(stages[-1], "refit")
         self.assertNotIn("kalibracja", stages)
-        summary = modeling.training_summary(model)
-        self.assertGreaterEqual(summary["cykle"], 1)
-        self.assertEqual(summary["drzewa"], model.n_iter_)
+        self.assertGreaterEqual(model.n_iter_, TINY["trees_per_cycle"])
 
-    def test_calibration_stage_runs_without_refit(self):
-        stages = {**TINY, "refit_full": False}
+    def test_calibration_stage_runs(self):
+        stages = {**TINY, "calibrate": True}
         model = modeling.train_ratio_model(self.frame, self.FEATURES, params=self.PARAMS, stages=stages)
         self.assertIn("kalibracja", model.history_["etap"].to_list())
-        self.assertIsNotNone(model.val_level_pred_)
 
     def test_ratio_model_reconstructs_level_without_calibrator(self):
         model = modeling.train_ratio_model(self.frame, self.FEATURES, params=self.PARAMS, stages=TINY)
@@ -199,49 +188,6 @@ class StagedTrainingTests(unittest.TestCase):
         self.assertEqual(len(pred), self.frame.height)
         self.assertTrue((pred >= 0).all())
         self.assertIn("cykl", model.history_["etap"].to_list())
-
-    def test_quantile_model_uses_pinball_and_no_calibration(self):
-        model = modeling.train_quantile_model(self.frame, self.FEATURES, 0.8, params=self.PARAMS, stages=TINY)
-        cycles = model.history_.filter(pl.col("etap") == "cykl")
-        self.assertEqual(cycles["pinball_val"].null_count(), 0)
-        self.assertIsNone(model.calibrator_)
-        pred = modeling.predict_level(model, self.frame, self.FEATURES)
-        coverage = modeling.quantile_coverage(self.frame[modeling.gold.TARGET].to_numpy(), pred)
-        self.assertGreater(coverage, 0.0)
-        self.assertLessEqual(coverage, 100.0)
-
-    def test_alert_policy_requires_validation_predictions(self):
-        model = modeling.train_ratio_model(self.frame, self.FEATURES, params=self.PARAMS, stages=TINY)
-        with self.assertRaises(ValueError):
-            modeling.alert_policy(model)
-
-    def test_select_features_keeps_protected_features(self):
-        stages = {"learning_rate": 0.2, "trees_per_cycle": 5, "max_cycles": 2, "val_share": 0.25,
-                  "val_block_hours": 48, "embargo_hours": 24}
-        features = self.FEATURES + ["sezon_grzewczy", "dzien_roku_sin"]
-        selected, report, summary = modeling.select_features(
-            self.frame, features, kind="ratio", weight_power=1.0, params=self.PARAMS,
-            stages=stages, rounds=2, tolerance=0.5,
-        )
-        for name in (delta.BASE, "sezon_grzewczy", "dzien_roku_sin"):
-            self.assertIn(name, selected)
-        self.assertTrue(set(selected) <= set(features))
-        self.assertEqual(summary["cechy_przed"], len(features))
-        self.assertEqual(summary["cechy_po"], len(selected))
-
-    def test_seasonal_models_route_rows_by_heating_season(self):
-        span = delta.add_features(make_frame(hours=1500, stations=("A", "B", "C"), start=datetime(2024, 4, 10)))
-        span = span.filter(pl.col(delta.RATIO).is_not_null())
-        models = modeling.train_seasonal_models(
-            span, self.FEATURES, kind="ratio", weight_power=1.0, params=self.PARAMS, stages=TINY
-        )
-        self.assertEqual(set(models), {True, False})
-        pred = modeling.predict_seasonal(models, span, self.FEATURES, kind="ratio")
-        self.assertEqual(len(pred), span.height)
-        self.assertTrue((pred >= 0).all())
-        heating = delta.heating_mask(span)
-        direct = modeling.predict_level(models[True], span.filter(pl.Series(heating)), self.FEATURES)
-        np.testing.assert_allclose(pred[heating], direct)
 
     def test_unknown_stage_parameter_is_rejected(self):
         with self.assertRaisesRegex(ValueError, "Nieznane parametry"):
@@ -276,31 +222,9 @@ class MechanismTests(unittest.TestCase):
         calibrated = model.calibrator_.predict(raw)
         self.assertLess(np.sqrt(np.mean((calibrated - level_val) ** 2)), np.sqrt(np.mean((raw - level_val) ** 2)))
 
-    def test_alert_threshold_reaches_target_recall(self):
-        rng = np.random.default_rng(2)
-        truth = np.abs(rng.normal(30, 20, 5000))
-        score = truth + rng.normal(0, 5, 5000)
-        threshold = modeling.alert_threshold(truth, score, level=35.0, target_recall=0.8)
-        metrics = modeling.alarm_metrics(truth, score, threshold, level=35.0)
-        self.assertAlmostEqual(metrics["recall_proc"], 80.0, delta=1.0)
-
-    def test_alert_threshold_needs_enough_episodes(self):
-        with self.assertRaises(ValueError):
-            modeling.alert_threshold([1.0, 2.0, 40.0], [1.0, 2.0, 40.0])
-
-    def test_weak_features_respects_protection_and_noise(self):
-        weak = modeling.weak_features(
-            ["a", "b", "c", "d"], [0.85, 0.05, 0.0004, 0.00001], [0.04, 0.001, 0.0003, 0.00001], protect=("d",)
-        )
-        self.assertEqual(weak, ["c"])
-
     def test_month_of_handles_month_boundary(self):
         hours = np.array([np.datetime64("2024-03-31T23", "h"), np.datetime64("2024-04-01T00", "h")]).astype("int64")
         self.assertEqual(modeling.month_of(hours).tolist(), [3, 4])
-
-    def test_season_features_are_protected_from_selection(self):
-        for name in ("sezon_grzewczy", "pora_roku", "dzien_roku_sin", "dzien_roku_cos", "miesiac", delta.BASE):
-            self.assertIn(name, modeling.PROTECTED)
 
 
 class BalanceWeightsTests(unittest.TestCase):
