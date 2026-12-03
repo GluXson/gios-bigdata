@@ -1,0 +1,26 @@
+{
+  "source_path": "data/silver/pm25_pogoda_2024.parquet",
+  "scale_factors": [1, 10],
+  "run_label": "partition-test",
+  "group_count": 8,
+  "scenario_sizes": [8, 32],
+  "repeats": 20,
+  "warmups": 3,
+  "threads": null,
+  "row_group_size": 122880,
+  "write_statistics": false,
+  "seed": 42,
+  "small_difference_percent": 5.0,
+  "memory_limit": null,
+  "validation_mode": "quick",
+  "reuse_prepared_data": true,
+  "generate_plots": true,
+  "columns": {
+    "station": "kod_stacji",
+    "time": "data_czas_utc",
+    "pm25": "pm25",
+    "hour": "godzina",
+    "temperature": "temperature_2m",
+    "lag24": "pm25_lag24"
+  }
+}

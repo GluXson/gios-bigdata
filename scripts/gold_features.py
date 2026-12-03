@@ -41,13 +41,11 @@ STATION_TYPE_ENUM = pl.Enum(STATION_TYPES)
 AREA_TYPE_ENUM = pl.Enum(AREA_TYPES)
 
 FEATURE_COLUMNS = [
-    # Pogoda surowa (reanaliza Open-Meteo w godzinie t)
     "temperature_2m",
     "relative_humidity_2m",
     "precipitation",
     "surface_pressure",
     "wind_speed_10m",
-    # Pogoda pochodna i ogrzewanie
     "wiatr_u",
     "wiatr_v",
     "cisnienie_zmiana3h",
@@ -55,7 +53,6 @@ FEATURE_COLUMNS = [
     "stopniodni_grzania",
     "opad_suma6h",
     "opad_suma24h",
-    # Kalendarz i kodowanie cykliczne (czas lokalny Europe/Warsaw)
     "godzina",
     "dzien_tygodnia",
     "miesiac",
@@ -66,13 +63,11 @@ FEATURE_COLUMNS = [
     "godzina_cos",
     "miesiac_sin",
     "miesiac_cos",
-    # Stacja i siatka
     "typ_stacji",
     "typ_obszaru",
     "wysokosc_m",
     "siatka_szerokosc",
     "siatka_dlugosc",
-    # Historia PM2.5 bezpieczna dla horyzontu 24 h
     "pm25_lag24",
     "pm25_lag168",
 ]
@@ -112,7 +107,6 @@ def sample_gold(source=DEFAULT_SOURCE, sample_size=SAMPLE_SIZE, seed=DEFAULT_SEE
 
     selected = ", ".join(GOLD_COLUMNS)
     source_sql = "'" + source.resolve().as_posix().replace("'", "''") + "'"
-    # Filtr pm25 IS NOT NULL w podzapytaniu, żeby reservoir losował pełne sample_size wierszy.
     query = f"""
         SELECT *
         FROM (

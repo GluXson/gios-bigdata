@@ -14,7 +14,6 @@ def xlsx_to_bronze(archive, name):
         has_header=False,
         infer_schema_length=0,
     )
-    # NO2 2023 ma dodatkowy wiersz z rokiem przed kodami stanowisk.
     extra_year = raw["column_0"][6] == "Czas pomiaru"
     header = pl.concat([raw.head(5), raw.slice(6, 1)]) if extra_year else raw.head(6)
     data = raw.slice(7 if extra_year else 6)

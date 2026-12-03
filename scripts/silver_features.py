@@ -9,7 +9,6 @@ try:
 except ImportError:
     from pipeline_config import BRONZE_DIR, SILVER_DIR, PERIOD, EXTRA_STATIONS
 
-# Kalendarz dla zakresu projektu; 1 stycznia kolejnego roku jest potrzebny w czasie lokalnym.
 HOLIDAYS = [date(y, m, d) for y in [2023, 2024, 2025, 2026]
             for m, d in [(1, 1), (1, 6), (5, 1), (5, 3), (8, 15), (11, 1), (11, 11), (12, 25), (12, 26)]]
 HOLIDAYS += [date.fromisoformat(d) for d in [
@@ -21,7 +20,6 @@ HOLIDAYS += [date.fromisoformat(d) for d in [
 PM25_LAGS = [1, 2, 3, 24, 168]
 PM25_WINDOWS = [3, 6, 24]
 RAIN_WINDOWS = [6, 24]
-# Temperatura bazowa stopniodni grzania: poniżej niej budynki są ogrzewane.
 HEATING_BASE = 15.0
 
 STATION_COLUMNS = ["kod_stacji", "typ_stacji", "typ_obszaru"]
@@ -42,8 +40,6 @@ def build_base(measurements, weather, stations):
         .select(STATION_COLUMNS)
     )
 
-    # Pogoda jest szkieletem: brak pomiaru PM2.5 to NULL, a nie brak wiersza,
-    # więc shift(k) zawsze oznacza k godzin wstecz.
     return (
         weather
         .drop("plik_zrodlowy")
@@ -54,7 +50,6 @@ def build_base(measurements, weather, stations):
 
 
 def calendar_features():
-    # Aktywność ludzi (ruch, ogrzewanie) idzie za czasem lokalnym, nie UTC.
     local = pl.col("data_czas_utc").dt.replace_time_zone("UTC").dt.convert_time_zone("Europe/Warsaw")
     hour = local.dt.hour()
     month = local.dt.month()
@@ -68,7 +63,6 @@ def calendar_features():
         (weekday >= 6).alias("weekend"),
         holiday.alias("swieto"),
         ((weekday >= 6) | holiday).alias("dzien_wolny"),
-        # Kodowanie cykliczne: 23:00 jest blisko 0:00, grudzień blisko stycznia.
         (2 * math.pi * hour / 24).sin().alias("godzina_sin"),
         (2 * math.pi * hour / 24).cos().alias("godzina_cos"),
         (2 * math.pi * (month - 1) / 12).sin().alias("miesiac_sin"),
@@ -77,7 +71,6 @@ def calendar_features():
 
 
 def pm25_features():
-    # Tylko przeszłość: okna liczone od t-1, żeby bieżąca wartość nie wyciekła do cech.
     past = pl.col("pm25").shift(1)
     lags = [pl.col("pm25").shift(k).over("kod_stacji").alias(f"pm25_lag{k}") for k in PM25_LAGS]
     means = [
@@ -92,7 +85,6 @@ def pm25_features():
 
 
 def weather_features():
-    # Kierunek wiatru = skąd wieje; przy ciszy kierunek jest NULL, a składowe 0.
     direction = pl.col("wind_direction_10m").radians()
     speed = pl.col("wind_speed_10m")
     rain = [
@@ -144,7 +136,6 @@ def coverage_report(features):
 def save_features(features):
     SILVER_DIR.mkdir(parents=True, exist_ok=True)
     features.write_parquet(SILVER_DIR / f"pm25_pogoda_{PERIOD}.parquet")
-    # Wycinek dopiero po obliczeniu cech, z historią grudnia 2023.
     features.filter(pl.col("data_czas_utc").dt.year() == 2024).write_parquet(SILVER_DIR / "pm25_pogoda_2024.parquet")
     coverage_report(features).write_csv(SILVER_DIR / f"pokrycie_{PERIOD}.csv")
 

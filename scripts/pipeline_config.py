@@ -17,7 +17,6 @@ BRONZE_DIR = ROOT / "data/bronze"
 SILVER_DIR = ROOT / "data/silver"
 GOLD_DIR = ROOT / "data/gold"
 
-# Różne kody tej samej lokalizacji w pomiarach i słowniku GIOŚ.
 STATION_CODES = {
     "ZpSzczLaczna": "ZpSzczLacz04",
     "OpBrzegPoprzMOB": "OpBrzegPoprz",
@@ -25,8 +24,6 @@ STATION_CODES = {
     "SlRaciborzWP": "SlRaciborzWPMOB",
 }
 
-# Stacja 2025 nieobecna w pobranym słowniku; nie utożsamiamy jej ze starą DsDusznikMOB.
-# Źródło: https://powietrze.gios.gov.pl/pjp/current/station_details/info/10093
 EXTRA_STATIONS = [{
     "kod_stacji": "DsDusznSportMOB", "typ_stacji": "tło", "typ_obszaru": "miejski",
     "szerokosc": 50.402561, "dlugosc": 16.393311,

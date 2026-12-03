@@ -7,7 +7,6 @@ try:
 except ImportError:
     from pipeline_config import BRONZE_DIR, SILVER_DIR, PERIOD, STATION_CODES
 
-# GIOŚ: UTC+1 i znacznik końca godziny; Open-Meteo: UTC i znacznik początku godziny (8.9).
 GIOS_TO_UTC = pl.duration(hours=2)
 
 DUST = ["PM2.5", "PM10"]
@@ -29,7 +28,6 @@ def flag_measurements(measurements):
     hourly_rows = measurements.filter(pl.col("czas_usredniania") == "1g")
     if hourly_rows.filter(pl.col("data_czas").dt.minute() != 0).height:
         raise ValueError("Godzinowe pomiary mają przesunięcie co najmniej minuty")
-    # Arkusze 2025 mają narastający dryf sekund (do 44 s); bronze zachowuje oryginał.
     measurements = measurements.with_columns(
         pl.when(pl.col("czas_usredniania") == "1g")
         .then(pl.col("data_czas").dt.truncate("1h"))
@@ -38,7 +36,6 @@ def flag_measurements(measurements):
     pm25 = (pl.col("wskaznik") == "PM2.5") & (pl.col("czas_usredniania") == "1g")
     value = pl.col("wartosc")
 
-    # Ciągi i piki liczone na pełnej siatce godzin, więc brak pomiaru przerywa ciąg.
     previous_time = pl.col("data_czas").diff().over("kod_stanowiska")
     adjacent = previous_time == pl.duration(hours=1)
     new_run = value.ne_missing(value.shift(1).over("kod_stanowiska")) | ~adjacent.fill_null(False)
@@ -76,7 +73,6 @@ def clean_measurements(flagged):
         .filter(pl.col("powod_usuniecia").is_null())
         .drop("powod_usuniecia")
         .with_columns(
-            # Pomiary dobowe mają znacznik doby (00:00), więc ich nie przesuwamy.
             pl.when(pl.col("czas_usredniania") == "1g")
             .then(pl.col("data_czas") - GIOS_TO_UTC)
             .otherwise(pl.col("data_czas"))
@@ -86,7 +82,6 @@ def clean_measurements(flagged):
 
 
 def clean_weather(weather):
-    # Przy ciszy Open-Meteo wpisuje kierunek 270°, a kierunek jest wtedy nieokreślony (8.14).
     return weather.with_columns(
         pl.col("kod_stacji").str.strip_chars().replace(STATION_CODES),
         pl.when(pl.col("wind_speed_10m") == 0)

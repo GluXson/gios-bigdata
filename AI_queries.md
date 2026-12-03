@@ -54,4 +54,4 @@
 
 ### Jakub Glugla
 
--
+- optymalizacja wykonywania z oparciem o analizy AI i weryfikacje zmian zaproponowanych przez model językowy

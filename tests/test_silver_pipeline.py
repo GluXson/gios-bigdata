@@ -122,12 +122,15 @@ class StorageTests(unittest.TestCase):
             "extra_feature": [True, None, False, True]})
         self.frame = pl.concat([self.frame, self.frame.filter(pl.col("kod_stacji") == "A").with_columns(pl.lit("C").alias("kod_stacji"))])
         self.frame.write_parquet(silver / "pm25_pogoda_2024.parquet")
-        self.ctx = benchmark.create_context(self.root, repeats=2, warmups=0, validation_mode="full", group_count=1, scenario_sizes=(1, 2))
+        config = benchmark.load_config(
+            self.root / "brak_konfiguracji.json", repeats=2, warmups=0, validation_mode="full",
+            group_count=1, scenario_sizes=[1, 2], reuse_prepared_data=False, generate_plots=False,
+        )
+        self.ctx = benchmark.create_context(config, 1, root=self.root)
         benchmark.write_variants(self.ctx)
 
     def tearDown(self):
         self.ctx['con'].close()
-        benchmark.release_lock(self.ctx)
         self.tmp.cleanup()
 
     def test_roundtrip_all_variants(self):
@@ -140,7 +143,7 @@ class StorageTests(unittest.TestCase):
 
     def test_detects_change_to_feature_not_used_in_queries(self):
         self.frame.with_columns(pl.lit(False).alias('extra_feature')).write_parquet(self.ctx['flat'])
-        with self.assertRaisesRegex(AssertionError, 'Rozne dane'):
+        with self.assertRaisesRegex(AssertionError, 'Różne dane'):
             benchmark.verify_data(self.ctx)
 
     def test_detects_missing_column(self):

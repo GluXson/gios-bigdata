@@ -23,11 +23,14 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
-def create_session():
+RETRY_STATUSES = (429, 500, 502, 503, 504)
+
+
+def create_session(retry_statuses=RETRY_STATUSES):
     retries = Retry(
         total=3,
         backoff_factor=1,
-        status_forcelist=[429, 500, 502, 503, 504],
+        status_forcelist=list(retry_statuses),
         allowed_methods=["GET"],
     )
 

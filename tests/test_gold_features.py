@@ -23,7 +23,7 @@ def _build_silver_fixture(path):
     end = datetime(2025, 12, 31, 12, 0)
     while day <= end:
         for code, st_type, area_type, lat, lon, alt in stations:
-            is_null_target = (idx % 5) in (1, 3)  # 40% braków pm25
+            is_null_target = (idx % 5) in (1, 3)
             pm25_val = None if is_null_target else float(10 + (idx % 30))
             lag24_val = None if idx % 7 == 0 else float(9 + (idx % 25))
             lag168_val = None if idx % 11 == 0 else float(8 + (idx % 20))
@@ -92,7 +92,6 @@ class GoldFeaturesTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_reservoir_filters_null_target_and_is_deterministic(self):
-        # 1972 niepustych z 3288 wierszy; 1500 > 1315 (60% niepustych z 3288) dowodzi filtra przed losowaniem.
         s1 = gold.sample_gold(self.fixture_path, sample_size=1500, seed=42)
         s2 = gold.sample_gold(self.fixture_path, sample_size=1500, seed=42)
         self.assertEqual(s1.height, 1500)
@@ -162,7 +161,6 @@ class GoldFeaturesTests(unittest.TestCase):
         model.fit(X_train, y_train)
         self.assertEqual(len(model.predict(X_test)), X_test.height)
 
-        # Kontrakt musi odrzucić uszkodzony/niezgodny metadata.json.
         meta_path = gold_dir / "metadata.json"
         broken = json.loads(meta_path.read_text(encoding="utf-8"))
         broken["rows"]["train"] += 1
