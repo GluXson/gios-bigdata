@@ -50,7 +50,10 @@
 
 ### Wiktor Kozikowski
 
--
+- Czy strojenie hiperparametrów realnie poprawia wynik, czy to tylko szum?
+- Jak zmienia się jakość modelu w zależności od horyzontu prognozy (1 h vs 24 h)?
+- Czy dane CAMS lub dodatkowe zmienne pogodowe (inwersja, wysokość warstwy granicznej) mogą poprawić model i czy nie powodują wycieku danych?
+- Jak ocenić model poza samym R² i MAE (trafność kierunku zmian, AUC dla przekroczeń 35 µg/m³)?
 
 ### Jakub Glugla
 
